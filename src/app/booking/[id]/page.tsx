@@ -5,16 +5,109 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { BookingRecord, getBookingById } from "@/lib/bookings";
 
+interface DoctorChatMsg {
+  sender: "patient" | "doctor";
+  displayText: string;
+}
+
+const CHAT_LANGS = [
+  "English",
+  "Hindi / Hinglish",
+  "Odia",
+  "Telugu",
+  "Arabic",
+  "German",
+  "French",
+];
+
 function BookingPassContent() {
   const params = useParams<{ id: string }>();
   const [booking, setBooking] = useState<BookingRecord | undefined>(undefined);
   const [loaded, setLoaded] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
 
+  // Invisible auto-translating Doctor Chat state
+  const [patientLang, setPatientLang] = useState("English");
+  const [chatInput, setChatInput] = useState("");
+  const [chatSending, setChatSending] = useState(false);
+  const [chatMessages, setChatMessages] = useState<DoctorChatMsg[]>([]);
+
   useEffect(() => {
-    setBooking(getBookingById(params.id));
+    const found = getBookingById(params.id);
+    setBooking(found);
+    if (found) {
+      const initialLang =
+        found.preferredLanguage === "Hindi"
+          ? "Hindi / Hinglish"
+          : found.preferredLanguage || "English";
+      setPatientLang(initialLang);
+      setChatMessages([
+        {
+          sender: "doctor",
+          displayText: `Hello ${found.patientName}, I'm ${found.doctorName}. Your slot (${found.timeSlot}) is confirmed. Feel free to message me here in your own language before you arrive.`,
+        },
+      ]);
+    }
     setLoaded(true);
   }, [params.id]);
+
+  async function handleSendDoctorChat(e: React.FormEvent) {
+    e.preventDefault();
+    const text = chatInput.trim();
+    if (!text || chatSending || !booking) return;
+
+    setChatMessages((prev) => [...prev, { sender: "patient", displayText: text }]);
+    setChatInput("");
+    setChatSending(true);
+
+    try {
+      // 1. Background invisible translation: Patient language -> English (for Doctor)
+      await fetch("/api/buddy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "translate",
+          text,
+          fromLang: patientLang,
+          toLang: "English",
+        }),
+      });
+
+      // 2. Simulated Doctor reply in English -> invisible translation back to Patient language
+      const doctorEnglishReply =
+        "Please drink ORS solution frequently and take these tablets twice a day after food. Come straight to reception when you arrive.";
+
+      const res = await fetch("/api/buddy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "translate",
+          text: doctorEnglishReply,
+          fromLang: "English",
+          toLang: patientLang,
+        }),
+      });
+      const data = (await res.json()) as { translated?: string };
+
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          sender: "doctor",
+          displayText: data.translated || doctorEnglishReply,
+        },
+      ]);
+    } catch {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          sender: "doctor",
+          displayText: "Received—we are expecting you at reception.",
+        },
+      ]);
+    } finally {
+      setChatSending(false);
+    }
+  }
 
   if (!loaded) {
     return (
@@ -137,25 +230,70 @@ function BookingPassContent() {
         </div>
       </div>
 
-      {/* Warm Handoff Preview */}
-      <div className="no-print rounded-2xl border border-slate-200 bg-white p-5">
-        <h2 className="text-sm font-bold text-slate-900">
-          Automated Warm Handoff (Sent via WhatsApp)
-        </h2>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Both you and the clinic receive this message automatically so there are zero surprises at the desk.
-        </p>
-
-        <div className="mt-3 space-y-2.5 text-xs">
-          <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-950">
-            <div className="font-semibold text-emerald-800 mb-1">
-              To Clinic ({booking.clinicName}):
-            </div>
-            &ldquo;New Verified Traveler Booking ({booking.id}): {booking.patientName} | Symptom:{" "}
-            {booking.symptomLabel} | Language: {booking.preferredLanguage} | Slot: {booking.timeSlot} |
-            Locked Fee: ₹{booking.lockedConsultFee}. Please issue an itemized receipt with Reg #.&rdquo;
+      {/* Direct Chat with Doctor (Invisible Auto-Translation in Background) */}
+      <div className="no-print rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+        <div className="bg-slate-900 px-5 py-3.5 text-white flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold">
+              Chat with {booking.doctorName}
+            </h2>
+            <p className="text-[11px] text-slate-300">
+              Write in your own language—delivered seamlessly to the doctor.
+            </p>
           </div>
+          <select
+            value={patientLang}
+            onChange={(e) => setPatientLang(e.target.value)}
+            aria-label="Your chat language"
+            className="rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-white"
+          >
+            {CHAT_LANGS.map((l) => (
+              <option key={l} value={l}>
+                {l}
+              </option>
+            ))}
+          </select>
         </div>
+
+        <div className="p-4 space-y-2.5 bg-slate-50 max-h-64 overflow-y-auto">
+          {chatMessages.map((msg, i) => (
+            <div
+              key={i}
+              className={`rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                msg.sender === "patient"
+                  ? "ml-10 bg-teal-600 text-white"
+                  : "mr-10 bg-white border border-slate-200 text-slate-800"
+              }`}
+            >
+              {msg.displayText}
+            </div>
+          ))}
+          {chatSending && (
+            <div className="mr-10 rounded-xl bg-white border border-slate-200 px-3.5 py-2 text-xs text-slate-400">
+              Doctor is typing...
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleSendDoctorChat}
+          className="border-t border-slate-200 bg-white p-3 flex gap-2"
+        >
+          <input
+            type="text"
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            placeholder={`Message doctor in ${patientLang}...`}
+            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={chatSending}
+            className="rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-60"
+          >
+            Send
+          </button>
+        </form>
       </div>
 
       {/* Insurance Receipt Section */}
