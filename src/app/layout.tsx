@@ -14,8 +14,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="h-full antialiased">
-      <body className="min-h-full flex flex-col bg-slate-50 text-slate-900 font-sans">
+    <html lang="en" className="h-full antialiased" suppressHydrationWarning>
+      <body
+        suppressHydrationWarning
+        className="min-h-full flex flex-col bg-slate-50 text-slate-900 font-sans"
+      >
         <TopShell />
         <main className="flex-1">{children}</main>
         <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">

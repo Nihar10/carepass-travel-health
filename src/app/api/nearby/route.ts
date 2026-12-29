@@ -55,33 +55,65 @@ interface OverpassElement {
   tags?: Record<string, string>;
 }
 
-async function queryOverpass(query: string): Promise<OverpassElement[]> {
-  const endpoints = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-  ];
+async function fetchOverpassFacilities(
+  lat: number,
+  lng: number
+): Promise<NearbyFacility[]> {
+  const query = `
+    [out:json][timeout:4];
+    nwr["amenity"~"hospital|clinic|doctors|pharmacy"](around:3500,${lat},${lng});
+    out center 20;
+  `;
 
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout(7000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { elements?: OverpassElement[] };
-        return data.elements || [];
-      }
-    } catch {
-      // Try next mirror
-    }
+  const res = await fetch("https://overpass-api.de/api/interpreter", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `data=${encodeURIComponent(query)}`,
+    signal: AbortSignal.timeout(4000),
+  });
+
+  if (!res.ok) return [];
+  const data = (await res.json()) as { elements?: OverpassElement[] };
+  const elements = data.elements || [];
+  const seen = new Set<string>();
+  const facilities: NearbyFacility[] = [];
+
+  for (const el of elements) {
+    const tags = el.tags || {};
+    const name = tags.name || tags["name:en"];
+    if (!name) continue;
+
+    const fLat = el.lat ?? el.center?.lat;
+    const fLng = el.lon ?? el.center?.lon;
+    if (typeof fLat !== "number" || typeof fLng !== "number") continue;
+
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const amenity = tags.amenity as NearbyFacility["type"];
+    const addressParts = [tags["addr:street"], tags["addr:suburb"], tags["addr:city"]].filter(
+      Boolean
+    );
+
+    facilities.push({
+      id: `osm-${el.id}`,
+      name,
+      type: amenity || "clinic",
+      lat: fLat,
+      lng: fLng,
+      distanceKm: haversineKm(lat, lng, fLat, fLng),
+      phone: tags.phone || tags["contact:phone"],
+      openingHours: tags.opening_hours,
+      address: addressParts.length > 0 ? addressParts.join(", ") : undefined,
+      mapsUrl: `https://maps.google.com/?q=${fLat},${fLng}`,
+    });
   }
-  throw new Error("All Overpass mirrors timed out");
+
+  return facilities;
 }
 
-async function fallbackNominatimHospitals(
+async function fetchNominatimFacilities(
   lat: number,
   lng: number
 ): Promise<NearbyFacility[]> {
@@ -90,52 +122,87 @@ async function fallbackNominatimHospitals(
   const results: NearbyFacility[] = [];
   const seen = new Set<string>();
 
-  for (const term of ["hospital", "clinic"]) {
-    try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${term}&viewbox=${viewbox}&bounded=1&limit=12&extratags=1`;
-      const res = await fetch(url, {
-        headers: { "User-Agent": "CarePassTravelHealth/0.1" },
-        signal: AbortSignal.timeout(5000),
+  const queries = ["hospital", "clinic"].map(async (term) => {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${term}&viewbox=${viewbox}&bounded=1&limit=10&extratags=1`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "CarePassTravelHealth/0.1" },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return [];
+    const items = (await res.json()) as Array<{
+      place_id: number;
+      lat: string;
+      lon: string;
+      display_name: string;
+      name?: string;
+      extratags?: Record<string, string>;
+    }>;
+    return items.map((item) => ({ item, term }));
+  });
+
+  const settled = await Promise.allSettled(queries);
+  for (const s of settled) {
+    if (s.status !== "fulfilled") continue;
+    for (const { item, term } of s.value) {
+      const name = item.name || item.display_name.split(",")[0]?.trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const fLat = parseFloat(item.lat);
+      const fLng = parseFloat(item.lon);
+      results.push({
+        id: `nom-${item.place_id}`,
+        name,
+        type: term as "hospital" | "clinic",
+        lat: fLat,
+        lng: fLng,
+        distanceKm: haversineKm(lat, lng, fLat, fLng),
+        phone: item.extratags?.phone || item.extratags?.["contact:phone"],
+        openingHours: item.extratags?.opening_hours,
+        address: item.display_name.split(",").slice(1, 3).join(", ").trim() || undefined,
+        mapsUrl: `https://maps.google.com/?q=${fLat},${fLng}`,
       });
-      if (!res.ok) continue;
-      const items = (await res.json()) as Array<{
-        place_id: number;
-        lat: string;
-        lon: string;
-        display_name: string;
-        name?: string;
-        extratags?: Record<string, string>;
-      }>;
-
-      for (const item of items) {
-        const name = item.name || item.display_name.split(",")[0]?.trim();
-        if (!name) continue;
-        const key = name.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-
-        const fLat = parseFloat(item.lat);
-        const fLng = parseFloat(item.lon);
-        results.push({
-          id: `nom-${item.place_id}`,
-          name,
-          type: term as "hospital" | "clinic",
-          lat: fLat,
-          lng: fLng,
-          distanceKm: haversineKm(lat, lng, fLat, fLng),
-          phone: item.extratags?.phone || item.extratags?.["contact:phone"],
-          openingHours: item.extratags?.opening_hours,
-          address: item.display_name.split(",").slice(1, 3).join(", ").trim() || undefined,
-          mapsUrl: `https://maps.google.com/?q=${fLat},${fLng}`,
-        });
-      }
-    } catch {
-      // Continue
     }
   }
 
-  results.sort((a, b) => a.distanceKm - b.distanceKm);
-  return results.slice(0, 15);
+  return results;
+}
+
+async function reverseGeocodeLabel(lat: number, lng: number): Promise<string> {
+  try {
+    const revRes = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`,
+      {
+        headers: { "User-Agent": "CarePassTravelHealth/0.1" },
+        signal: AbortSignal.timeout(3500),
+      }
+    );
+    if (!revRes.ok) return "Your Live Location";
+    const revData = (await revRes.json()) as {
+      address?: {
+        city?: string;
+        town?: string;
+        village?: string;
+        suburb?: string;
+        state_district?: string;
+        state?: string;
+      };
+    };
+    const addr = revData.address;
+    return (
+      addr?.city ||
+      addr?.town ||
+      addr?.village ||
+      addr?.suburb ||
+      addr?.state_district ||
+      addr?.state ||
+      "Your Live Location"
+    );
+  } catch {
+    return "Your Live Location";
+  }
 }
 
 export async function GET(req: NextRequest) {
@@ -148,43 +215,9 @@ export async function GET(req: NextRequest) {
   let lat = latParam ? parseFloat(latParam) : NaN;
   let lng = lngParam ? parseFloat(lngParam) : NaN;
   let locationLabel = rawCity;
+  const hasGps = !Number.isNaN(lat) && !Number.isNaN(lng);
 
-  // Case 1: Live GPS coordinates provided -> reverse geocode to get real city name
-  if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
-    if (!locationLabel) {
-      try {
-        const revRes = await fetch(
-          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`,
-          {
-            headers: { "User-Agent": "CarePassTravelHealth/0.1" },
-            signal: AbortSignal.timeout(4000),
-          }
-        );
-        if (revRes.ok) {
-          const revData = (await revRes.json()) as {
-            address?: {
-              city?: string;
-              town?: string;
-              village?: string;
-              state_district?: string;
-              state?: string;
-            };
-          };
-          const addr = revData.address;
-          locationLabel =
-            addr?.city ||
-            addr?.town ||
-            addr?.village ||
-            addr?.state_district ||
-            addr?.state ||
-            "Your Live Location";
-        }
-      } catch {
-        locationLabel = "Your Live Location";
-      }
-    }
-  } else {
-    // Case 2: City name provided -> resolve from preset or Nominatim
+  if (!hasGps) {
     const preset = CITY_COORDS[cityKey];
     if (preset) {
       lat = preset.lat;
@@ -196,15 +229,11 @@ export async function GET(req: NextRequest) {
           `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(rawCity)}`,
           {
             headers: { "User-Agent": "CarePassTravelHealth/0.1" },
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(4500),
           }
         );
         if (geoRes.ok) {
-          const geoData = (await geoRes.json()) as Array<{
-            lat: string;
-            lon: string;
-            display_name?: string;
-          }>;
+          const geoData = (await geoRes.json()) as Array<{ lat: string; lon: string }>;
           if (geoData[0]) {
             lat = parseFloat(geoData[0].lat);
             lng = parseFloat(geoData[0].lon);
@@ -228,81 +257,36 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const query = `
-    [out:json][timeout:6];
-    (
-      nwr["amenity"~"hospital|clinic|doctors|pharmacy"](around:4000,${lat},${lng});
-    );
-    out center 25;
-  `;
+  // Run reverse-geocode (if GPS), Overpass, and Nominatim in parallel!
+  const [labelResult, overpassResult, nominatimResult] = await Promise.allSettled([
+    hasGps && !locationLabel ? reverseGeocodeLabel(lat, lng) : Promise.resolve(locationLabel),
+    fetchOverpassFacilities(lat, lng),
+    fetchNominatimFacilities(lat, lng),
+  ]);
 
-  try {
-    const elements = await queryOverpass(query);
-    const seen = new Set<string>();
-    const facilities: NearbyFacility[] = [];
+  const resolvedLabel =
+    labelResult.status === "fulfilled" && labelResult.value
+      ? labelResult.value
+      : "Your Live Location";
 
-    for (const el of elements) {
-      const tags = el.tags || {};
-      const name = tags.name || tags["name:en"];
-      if (!name) continue;
+  const combined: NearbyFacility[] = [];
+  const seen = new Set<string>();
 
-      const fLat = el.lat ?? el.center?.lat;
-      const fLng = el.lon ?? el.center?.lon;
-      if (typeof fLat !== "number" || typeof fLng !== "number") continue;
-
-      const key = name.toLowerCase();
+  for (const source of [overpassResult, nominatimResult]) {
+    if (source.status !== "fulfilled") continue;
+    for (const fac of source.value) {
+      const key = fac.name.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-
-      const amenity = tags.amenity as NearbyFacility["type"];
-      const addressParts = [tags["addr:street"], tags["addr:suburb"], tags["addr:city"]].filter(
-        Boolean
-      );
-
-      facilities.push({
-        id: `osm-${el.id}`,
-        name,
-        type: amenity || "clinic",
-        lat: fLat,
-        lng: fLng,
-        distanceKm: haversineKm(lat, lng, fLat, fLng),
-        phone: tags.phone || tags["contact:phone"],
-        openingHours: tags.opening_hours,
-        address: addressParts.length > 0 ? addressParts.join(", ") : undefined,
-        mapsUrl: `https://maps.google.com/?q=${fLat},${fLng}`,
-      });
+      combined.push(fac);
     }
-
-    facilities.sort((a, b) => a.distanceKm - b.distanceKm);
-
-    if (facilities.length > 0) {
-      return NextResponse.json({
-        center: { lat, lng },
-        locationLabel,
-        facilities: facilities.slice(0, 15),
-      });
-    }
-  } catch {
-    // Fall through to Nominatim hospital fallback
   }
 
-  // Fast Nominatim fallback if Overpass timed out or returned empty
-  try {
-    const fallback = await fallbackNominatimHospitals(lat, lng);
-    return NextResponse.json({
-      center: { lat, lng },
-      locationLabel,
-      facilities: fallback,
-    });
-  } catch {
-    return NextResponse.json(
-      {
-        error: "Could not reach OpenStreetMap right now. Please try again in a moment.",
-        facilities: [],
-        center: { lat, lng },
-        locationLabel,
-      },
-      { status: 504 }
-    );
-  }
+  combined.sort((a, b) => a.distanceKm - b.distanceKm);
+
+  return NextResponse.json({
+    center: { lat, lng },
+    locationLabel: resolvedLabel,
+    facilities: combined.slice(0, 15),
+  });
 }

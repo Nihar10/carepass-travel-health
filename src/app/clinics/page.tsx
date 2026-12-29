@@ -282,16 +282,22 @@ function ClinicsContent() {
       {/* Tier 1: CarePass Verified Clinics */}
       <div className="mb-3 flex items-baseline justify-between">
         <h1 className="text-lg font-bold text-slate-900">
-          Tier 1: CarePass Verified in {locationLabel} ({matchedClinics.length})
+          {nearbyLoading && coords && locationLabel === "Detecting your city..."
+            ? "Tier 1: Checking CarePass Verified Clinics..."
+            : `Tier 1: CarePass Verified in ${locationLabel} (${matchedClinics.length})`}
         </h1>
         <span className="text-xs text-slate-500">
           {symptomObj?.label} • {language}
         </span>
       </div>
 
-      {matchedClinics.length === 0 ? (
+      {nearbyLoading && coords && locationLabel === "Detecting your city..." ? (
+        <div className="mb-8 rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
+          Detecting your city from GPS and checking for CarePass Verified clinics...
+        </div>
+      ) : matchedClinics.length === 0 ? (
         <div className="mb-8 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-          <strong>No CarePass Verified partner clinics in {locationLabel} yet.</strong> Showing real hospitals &amp; clinics within 8 km below via Live GPS / OpenStreetMap.
+          <strong>No CarePass Verified partner clinics in {locationLabel} yet.</strong> Showing real hospitals &amp; clinics nearby below via Live GPS / OpenStreetMap.
         </div>
       ) : (
         <div className="mb-8 space-y-4">
