@@ -6,10 +6,18 @@ import { CLINICS, Clinic, PARTNERS } from "@/lib/data";
 import { BookingRecord, getBookings } from "@/lib/bookings";
 import { getAllClinicsClient, saveCustomClinic } from "@/lib/customClinics";
 import type { NearbyFacility } from "@/app/api/nearby/route";
+import type { LiveMessage } from "@/app/api/support/route";
+
+interface SupportThread {
+  threadId: string;
+  messages: LiveMessage[];
+}
 
 export default function AdminPage() {
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [allClinics, setAllClinics] = useState<Clinic[]>(CLINICS);
+  const [threads, setThreads] = useState<SupportThread[]>([]);
+  const [replyText, setReplyText] = useState<Record<string, string>>({});
 
   // Import & Verify tool state
   const [importCity, setImportCity] = useState("Delhi");
@@ -25,7 +33,34 @@ export default function AdminPage() {
   useEffect(() => {
     setBookings(getBookings());
     setAllClinics(getAllClinicsClient());
+
+    async function loadThreads() {
+      try {
+        const res = await fetch("/api/support");
+        const data = (await res.json()) as { threads?: SupportThread[] };
+        setThreads(data.threads || []);
+      } catch {
+        // Ignore
+      }
+    }
+    loadThreads();
+    const timer = setInterval(loadThreads, 3000);
+    return () => clearInterval(timer);
   }, []);
+
+  async function handleAgentReply(threadId: string) {
+    const text = (replyText[threadId] || "").trim();
+    if (!text) return;
+    setReplyText((prev) => ({ ...prev, [threadId]: "" }));
+    await fetch("/api/support", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId, sender: "agent", text }),
+    });
+    const res = await fetch("/api/support");
+    const data = (await res.json()) as { threads?: SupportThread[] };
+    setThreads(data.threads || []);
+  }
 
   async function handleFetchOsm(e: React.FormEvent) {
     e.preventDefault();
@@ -95,6 +130,75 @@ export default function AdminPage() {
           Promote real OpenStreetMap hospitals to CarePass Verified, test Hostel/Hotel QR links, and view live bookings.
         </p>
       </div>
+
+      {/* Live Customer Care Inbox */}
+      <section className="rounded-2xl border border-indigo-200 bg-white p-5 space-y-3">
+        <div>
+          <h2 className="text-sm font-bold text-slate-900">
+            Live Customer Care &amp; Support Inbox ({threads.length})
+          </h2>
+          <p className="text-xs text-slate-500">
+            When a traveler clicks &ldquo;Live Human&rdquo; in CarePass Buddy, their messages appear here in real time. Reply below to message them directly in the app.
+          </p>
+        </div>
+
+        {threads.length === 0 ? (
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-500">
+            No active live support chats yet. Open &ldquo;Need Help? Ask Buddy&rdquo; &rarr; click &ldquo;Live Human&rdquo; and send a message to test!
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {threads.map((t) => (
+              <div
+                key={t.threadId}
+                className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5 text-xs"
+              >
+                <div className="font-bold text-slate-900">
+                  Thread: {t.threadId}
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {t.messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg px-2.5 py-1.5 ${
+                        m.sender === "agent"
+                          ? "bg-emerald-100 text-emerald-950 ml-6"
+                          : "bg-white border border-slate-200 text-slate-800 mr-6"
+                      }`}
+                    >
+                      <span className="font-semibold">
+                        {m.sender === "agent" ? "You (Agent): " : "Traveler: "}
+                      </span>
+                      {m.text}
+                    </div>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={replyText[t.threadId] || ""}
+                    onChange={(e) =>
+                      setReplyText((prev) => ({
+                        ...prev,
+                        [t.threadId]: e.target.value,
+                      }))
+                    }
+                    placeholder="Type reply to traveler..."
+                    className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleAgentReply(t.threadId)}
+                    className="rounded-lg bg-teal-600 px-3 py-1.5 font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                  >
+                    Reply
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Import & Verify Real Hospitals Tool */}
       <section className="rounded-2xl border border-teal-200 bg-white p-5 space-y-4">

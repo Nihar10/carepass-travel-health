@@ -61,39 +61,42 @@ function BookingPassContent() {
     setChatSending(true);
 
     try {
-      // 1. Background invisible translation: Patient language -> English (for Doctor)
-      await fetch("/api/buddy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "translate",
-          text,
-          fromLang: patientLang,
-          toLang: "English",
-        }),
-      });
-
-      // 2. Simulated Doctor reply in English -> invisible translation back to Patient language
-      const doctorEnglishReply =
-        "Please drink ORS solution frequently and take these tablets twice a day after food. Come straight to reception when you arrive.";
-
+      // 1. Get contextual Doctor reply (with invisible 2-way translation in background)
       const res = await fetch("/api/buddy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          mode: "translate",
-          text: doctorEnglishReply,
-          fromLang: "English",
-          toLang: patientLang,
+          mode: "doctor-reply",
+          message: text,
+          fromLang: patientLang,
+          doctorName: booking.doctorName,
+          lockedFee: booking.lockedConsultFee,
+          symptomLabel: booking.symptomLabel,
         }),
       });
-      const data = (await res.json()) as { translated?: string };
+      const data = (await res.json()) as {
+        patientInEnglish?: string;
+        doctorForPatient?: string;
+      };
+
+      // Also log translated English message to /api/support so Operator/Clinic can see it in /admin
+      fetch("/api/support", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: `booking-${booking.id}`,
+          sender: "user",
+          text: `[${patientLang} → EN]: ${data.patientInEnglish || text}`,
+        }),
+      }).catch(() => {});
 
       setChatMessages((prev) => [
         ...prev,
         {
           sender: "doctor",
-          displayText: data.translated || doctorEnglishReply,
+          displayText:
+            data.doctorForPatient ||
+            "Received—we are expecting you at reception.",
         },
       ]);
     } catch {
