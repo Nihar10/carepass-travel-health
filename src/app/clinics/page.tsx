@@ -5,11 +5,13 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   CLINICS,
+  Clinic,
   LANGUAGES,
   SYMPTOMS,
   SymptomCategory,
   findPartnerBySlug,
 } from "@/lib/data";
+import { getAllClinicsClient } from "@/lib/customClinics";
 import type { NearbyFacility } from "@/app/api/nearby/route";
 
 const SEARCH_CITY_SUGGESTIONS = [
@@ -30,6 +32,55 @@ const SEARCH_CITY_SUGGESTIONS = [
   "Pune",
 ];
 
+const UNRELATED_SPECIALTY_WORDS = [
+  "fertility",
+  "ivf",
+  "eye",
+  "ophthalm",
+  "skincare",
+  "skin",
+  "derma",
+  "hair",
+  "cosmetic",
+  "aesthetic",
+  "plastic surgery",
+  "maternity",
+];
+
+function getRelevanceScore(fac: NearbyFacility, symptom: SymptomCategory): number {
+  const lower = fac.name.toLowerCase();
+
+  if (symptom === "dental") {
+    if (lower.includes("dental") || lower.includes("dentist")) return 3;
+    if (fac.type === "hospital" || lower.includes("polyclinic")) return 2;
+    return 1;
+  }
+
+  if (symptom === "injury") {
+    if (lower.includes("ortho") || lower.includes("trauma") || fac.type === "hospital") return 3;
+    if (lower.includes("polyclinic") || fac.type === "clinic") return 2;
+  }
+
+  if (symptom === "prescription" && fac.type === "pharmacy") {
+    return 3;
+  }
+
+  if (lower.includes("dental") || UNRELATED_SPECIALTY_WORDS.some((w) => lower.includes(w))) {
+    return 0; // Push unrelated specialty clinics to bottom
+  }
+
+  if (
+    fac.type === "hospital" ||
+    lower.includes("polyclinic") ||
+    lower.includes("medical centre") ||
+    lower.includes("general")
+  ) {
+    return 2;
+  }
+
+  return 1;
+}
+
 function ClinicsContent() {
   const searchParams = useSearchParams();
   const initialLat = searchParams.get("lat") || "";
@@ -49,6 +100,7 @@ function ClinicsContent() {
     hasInitialGps ? { lat: initialLat, lng: initialLng } : null
   );
 
+  const [allClinics, setAllClinics] = useState<Clinic[]>(CLINICS);
   const [nearby, setNearby] = useState<NearbyFacility[]>([]);
   const [nearbyLoading, setNearbyLoading] = useState(true);
   const [nearbyError, setNearbyError] = useState("");
@@ -57,6 +109,10 @@ function ClinicsContent() {
   );
 
   const partner = findPartnerBySlug(refSlug);
+
+  useEffect(() => {
+    setAllClinics(getAllClinicsClient());
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,7 +190,7 @@ function ClinicsContent() {
 
   // Filter CarePass Verified clinics by active city (case-insensitive)
   const activeCityName = (city || locationLabel || "").toLowerCase();
-  const matchedClinics = CLINICS.filter(
+  const matchedClinics = allClinics.filter(
     (c) => activeCityName && c.city.toLowerCase() === activeCityName
   ).sort((a, b) => {
     const aSpec = a.specialties.includes(symptom) ? 1 : 0;
@@ -149,6 +205,13 @@ function ClinicsContent() {
   });
 
   const symptomObj = SYMPTOMS.find((s) => s.id === symptom);
+
+  // Rank Tier 2 OpenStreetMap facilities by symptom relevance first, then distance
+  const rankedNearby = [...nearby].sort((a, b) => {
+    const scoreDiff = getRelevanceScore(b, symptom) - getRelevanceScore(a, symptom);
+    if (scoreDiff !== 0) return scoreDiff;
+    return a.distanceKm - b.distanceKm;
+  });
 
   function buildBookHref(clinicId: string) {
     const params = new URLSearchParams({
@@ -457,56 +520,66 @@ function ClinicsContent() {
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
           {nearbyError}
         </div>
-      ) : nearby.length === 0 ? (
+      ) : rankedNearby.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 text-xs text-slate-500">
           No OpenStreetMap facilities returned within 8 km. Try clicking &ldquo;Use Live GPS&rdquo; or searching a nearby major city.
         </div>
       ) : (
         <div className="space-y-2.5">
-          {nearby.map((fac) => (
-            <div
-              key={fac.id}
-              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4"
-            >
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-900">
-                    {fac.name}
-                  </span>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
-                    {fac.type}
-                  </span>
-                  <span className="rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-medium text-amber-800">
-                    Unverified • Price not locked
-                  </span>
+          {rankedNearby.map((fac) => {
+            const relevance = getRelevanceScore(fac, symptom);
+            return (
+              <div
+                key={fac.id}
+                className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border bg-white p-4 ${
+                  relevance === 0 ? "border-slate-200/70 opacity-75" : "border-slate-200"
+                }`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-900">
+                      {fac.name}
+                    </span>
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
+                      {fac.type}
+                    </span>
+                    {relevance === 0 && (
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                        Specialty Clinic
+                      </span>
+                    )}
+                    <span className="rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                      Unverified • Price not locked
+                    </span>
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    {fac.distanceKm} km away
+                    {fac.address ? ` • ${fac.address}` : ""}
+                    {fac.openingHours ? ` • ${fac.openingHours}` : ""}
+                  </div>
                 </div>
-                <div className="mt-1 text-xs text-slate-500">
-                  {fac.distanceKm} km away
-                  {fac.address ? ` • ${fac.address}` : ""}
-                  {fac.openingHours ? ` • ${fac.openingHours}` : ""}
-                </div>
-              </div>
 
-              <div className="flex items-center gap-2 shrink-0 text-xs">
-                {fac.phone && (
+                <div className="flex items-center gap-2 shrink-0 text-xs">
+                  {fac.phone && (
+                    <a
+                      href={`tel:${fac.phone}`}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Call
+                    </a>
+                  )}
                   <a
-                    href={`tel:${fac.phone}`}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
+                    href={fac.mapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
                   >
-                    Call
+                    Maps &rarr;
                   </a>
-                )}
-                <a
-                  href={fac.mapsUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
-                >
-                  Maps &rarr;
-                </a>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

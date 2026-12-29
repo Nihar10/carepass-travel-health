@@ -4,11 +4,13 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
+  Clinic,
   SYMPTOMS,
   SymptomCategory,
   findClinicById,
   findPartnerBySlug,
 } from "@/lib/data";
+import { findAnyClinicByIdClient } from "@/lib/customClinics";
 import { BookingRecord, saveBooking } from "@/lib/bookings";
 
 function BookContent() {
@@ -18,7 +20,9 @@ function BookContent() {
 
   const clinicId = params.clinicId;
   const isVideo = clinicId === "video-triage";
-  const clinic = isVideo ? undefined : findClinicById(clinicId);
+  const clinic: Clinic | undefined = isVideo
+    ? undefined
+    : findAnyClinicByIdClient(clinicId) ?? findClinicById(clinicId);
 
   const city = searchParams.get("city") || clinic?.city || "Goa";
   const symptomId = (searchParams.get("symptom") as SymptomCategory) || "stomach";
