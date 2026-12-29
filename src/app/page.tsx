@@ -17,8 +17,11 @@ function HomeTriageContent() {
   const partner = findPartnerBySlug(refSlug);
 
   const [city, setCity] = useState<string>(partner?.city ?? "Goa");
+  const [customCity, setCustomCity] = useState<string>("");
   const [symptom, setSymptom] = useState<SymptomCategory>("stomach");
   const [language, setLanguage] = useState<string>("English");
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsError, setGpsError] = useState("");
 
   useEffect(() => {
     if (partner?.city) {
@@ -28,13 +31,42 @@ function HomeTriageContent() {
 
   function handleFindDoctors(e: React.FormEvent) {
     e.preventDefault();
+    const chosenCity = customCity.trim() || city;
     const params = new URLSearchParams({
-      city,
+      city: chosenCity,
       symptom,
       lang: language,
     });
     if (refSlug) params.set("ref", refSlug);
     router.push(`/clinics?${params.toString()}`);
+  }
+
+  function handleUseGps() {
+    if (!navigator.geolocation) {
+      setGpsError("GPS is not supported by your browser.");
+      return;
+    }
+    setGpsError("");
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsLoading(false);
+        const params = new URLSearchParams({
+          lat: pos.coords.latitude.toFixed(5),
+          lng: pos.coords.longitude.toFixed(5),
+          city: customCity.trim() || city,
+          symptom,
+          lang: language,
+        });
+        if (refSlug) params.set("ref", refSlug);
+        router.push(`/clinics?${params.toString()}`);
+      },
+      () => {
+        setGpsLoading(false);
+        setGpsError("Location access denied. Pick a city or type any city name below.");
+      },
+      { timeout: 8000 }
+    );
   }
 
   return (
@@ -73,19 +105,35 @@ function HomeTriageContent() {
         onSubmit={handleFindDoctors}
         className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-5"
       >
-        {/* Step 1: City */}
+        {/* Step 1: City or Live GPS */}
         <div>
-          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            1. Where are you right now?
-          </label>
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+              1. Where are you right now?
+            </label>
+            <button
+              type="button"
+              onClick={handleUseGps}
+              disabled={gpsLoading}
+              className="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {gpsLoading ? "Locating..." : "Use My Live GPS"}
+            </button>
+          </div>
+          {gpsError && (
+            <p className="mb-2 text-xs text-rose-600">{gpsError}</p>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {CITIES.map((c) => {
-              const active = city === c;
+              const active = !customCity.trim() && city === c;
               return (
                 <button
                   key={c}
                   type="button"
-                  onClick={() => setCity(c)}
+                  onClick={() => {
+                    setCity(c);
+                    setCustomCity("");
+                  }}
                   className={`rounded-xl border px-3 py-2.5 text-sm font-medium transition-all ${
                     active
                       ? "border-teal-600 bg-teal-50 text-teal-800 ring-1 ring-teal-600"
@@ -97,6 +145,13 @@ function HomeTriageContent() {
               );
             })}
           </div>
+          <input
+            type="text"
+            value={customCity}
+            onChange={(e) => setCustomCity(e.target.value)}
+            placeholder="Or type any city/town (e.g. Udaipur, Manali, Delhi)..."
+            className="mt-2.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+          />
         </div>
 
         {/* Step 2: Symptom */}
@@ -156,7 +211,7 @@ function HomeTriageContent() {
           type="submit"
           className="w-full rounded-xl bg-teal-600 px-5 py-3.5 text-sm font-semibold text-white shadow-sm hover:bg-teal-700 active:scale-[0.99] transition-all cursor-pointer"
         >
-          Find Verified Doctors in {city} &rarr;
+          Find Verified Doctors in {customCity.trim() || city} &rarr;
         </button>
       </form>
 
