@@ -54,7 +54,6 @@ function HomeTriageContent() {
         const params = new URLSearchParams({
           lat: pos.coords.latitude.toFixed(5),
           lng: pos.coords.longitude.toFixed(5),
-          city: customCity.trim() || city,
           symptom,
           lang: language,
         });
@@ -147,11 +146,25 @@ function HomeTriageContent() {
           </div>
           <input
             type="text"
+            list="popular-cities"
             value={customCity}
             onChange={(e) => setCustomCity(e.target.value)}
-            placeholder="Or type any city/town (e.g. Udaipur, Manali, Delhi)..."
-            className="mt-2.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+            placeholder="Or search any city/town (e.g. New Delhi, Udaipur, Manali, Mumbai)..."
+            className="mt-2.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
           />
+          <datalist id="popular-cities">
+            <option value="New Delhi" />
+            <option value="Mumbai" />
+            <option value="Bengaluru" />
+            <option value="Udaipur" />
+            <option value="Manali" />
+            <option value="Varanasi" />
+            <option value="Kochi" />
+            <option value="Hyderabad" />
+            <option value="Chennai" />
+            <option value="Kolkata" />
+            <option value="Pune" />
+          </datalist>
         </div>
 
         {/* Step 2: Symptom */}

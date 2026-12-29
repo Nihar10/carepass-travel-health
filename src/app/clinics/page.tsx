@@ -4,7 +4,6 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
-  CITIES,
   CLINICS,
   LANGUAGES,
   SYMPTOMS,
@@ -13,25 +12,49 @@ import {
 } from "@/lib/data";
 import type { NearbyFacility } from "@/app/api/nearby/route";
 
+const SEARCH_CITY_SUGGESTIONS = [
+  "Goa",
+  "Rishikesh",
+  "Jaipur",
+  "Pondicherry",
+  "New Delhi",
+  "Mumbai",
+  "Bengaluru",
+  "Udaipur",
+  "Manali",
+  "Varanasi",
+  "Kochi",
+  "Hyderabad",
+  "Chennai",
+  "Kolkata",
+  "Pune",
+];
+
 function ClinicsContent() {
   const searchParams = useSearchParams();
-  const initialCity = searchParams.get("city") || "Goa";
-  const initialSymptom = (searchParams.get("symptom") as SymptomCategory) || "stomach";
-  const initialLang = searchParams.get("lang") || "English";
   const initialLat = searchParams.get("lat") || "";
   const initialLng = searchParams.get("lng") || "";
+  const hasInitialGps = Boolean(initialLat && initialLng);
+
+  const initialCity = searchParams.get("city") || (hasInitialGps ? "" : "Goa");
+  const initialSymptom = (searchParams.get("symptom") as SymptomCategory) || "stomach";
+  const initialLang = searchParams.get("lang") || "English";
   const refSlug = searchParams.get("ref") || "";
 
   const [city, setCity] = useState(initialCity);
+  const [cityInput, setCityInput] = useState(initialCity);
   const [symptom, setSymptom] = useState<SymptomCategory>(initialSymptom);
   const [language, setLanguage] = useState(initialLang);
   const [coords, setCoords] = useState<{ lat: string; lng: string } | null>(
-    initialLat && initialLng ? { lat: initialLat, lng: initialLng } : null
+    hasInitialGps ? { lat: initialLat, lng: initialLng } : null
   );
 
   const [nearby, setNearby] = useState<NearbyFacility[]>([]);
   const [nearbyLoading, setNearbyLoading] = useState(true);
   const [nearbyError, setNearbyError] = useState("");
+  const [locationLabel, setLocationLabel] = useState(
+    hasInitialGps ? "Detecting your city..." : initialCity
+  );
 
   const partner = findPartnerBySlug(refSlug);
 
@@ -47,10 +70,18 @@ function ClinicsContent() {
         const res = await fetch(`/api/nearby?${qs}`);
         const data = (await res.json()) as {
           facilities?: NearbyFacility[];
+          locationLabel?: string;
           error?: string;
         };
         if (!cancelled) {
           setNearby(data.facilities || []);
+          if (data.locationLabel) {
+            setLocationLabel(data.locationLabel);
+            if (coords) {
+              setCity(data.locationLabel);
+              setCityInput(data.locationLabel);
+            }
+          }
           if (!res.ok && data.error) {
             setNearbyError(data.error);
           }
@@ -69,11 +100,25 @@ function ClinicsContent() {
     };
   }, [city, coords]);
 
+  function handleCitySearch(e: React.FormEvent) {
+    e.preventDefault();
+    const next = cityInput.trim();
+    if (!next) return;
+    setCoords(null);
+    setCity(next);
+    setLocationLabel(next);
+  }
+
   function handleUseLiveGps() {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation) {
+      setNearbyError("GPS is not supported by your browser.");
+      return;
+    }
+    setNearbyError("");
     setNearbyLoading(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        setLocationLabel("Detecting your city...");
         setCoords({
           lat: pos.coords.latitude.toFixed(5),
           lng: pos.coords.longitude.toFixed(5),
@@ -81,15 +126,16 @@ function ClinicsContent() {
       },
       () => {
         setNearbyLoading(false);
-        setNearbyError("Location access denied. Showing results by city name.");
+        setNearbyError("Location access denied. Type any city name to search.");
       },
       { timeout: 8000 }
     );
   }
 
-  // Filter CarePass Verified clinics by city (case-insensitive)
+  // Filter CarePass Verified clinics by active city (case-insensitive)
+  const activeCityName = (city || locationLabel || "").toLowerCase();
   const matchedClinics = CLINICS.filter(
-    (c) => c.city.toLowerCase() === city.toLowerCase()
+    (c) => activeCityName && c.city.toLowerCase() === activeCityName
   ).sort((a, b) => {
     const aSpec = a.specialties.includes(symptom) ? 1 : 0;
     const bSpec = b.specialties.includes(symptom) ? 1 : 0;
@@ -106,7 +152,7 @@ function ClinicsContent() {
 
   function buildBookHref(clinicId: string) {
     const params = new URLSearchParams({
-      city,
+      city: city || locationLabel || "Unknown",
       symptom,
       lang: language,
     });
@@ -116,7 +162,7 @@ function ClinicsContent() {
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between gap-2">
         <Link
           href={refSlug ? `/?ref=${refSlug}` : "/"}
           className="text-xs font-medium text-teal-700 hover:underline"
@@ -127,7 +173,7 @@ function ClinicsContent() {
           <button
             type="button"
             onClick={handleUseLiveGps}
-            className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer"
+            className="rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer"
           >
             {coords ? "GPS Active (Refresh)" : "Use Live GPS"}
           </button>
@@ -139,33 +185,36 @@ function ClinicsContent() {
         </div>
       </div>
 
-      {/* Live filter bar */}
+      {/* Searchable City + Filters Bar */}
       <div className="mb-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
+          <form onSubmit={handleCitySearch}>
             <label className="block text-[11px] font-semibold uppercase text-slate-400 mb-1">
-              City
+              Search Any City
             </label>
-            <select
-              value={CITIES.includes(city as (typeof CITIES)[number]) ? city : "__custom__"}
-              onChange={(e) => {
-                if (e.target.value !== "__custom__") {
-                  setCoords(null);
-                  setCity(e.target.value);
-                }
-              }}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800"
-            >
-              {CITIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                list="clinics-city-list"
+                value={cityInput}
+                onChange={(e) => setCityInput(e.target.value)}
+                placeholder="e.g. New Delhi, Jaipur..."
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800 focus:border-teal-600 focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+              >
+                Go
+              </button>
+            </div>
+            <datalist id="clinics-city-list">
+              {SEARCH_CITY_SUGGESTIONS.map((c) => (
+                <option key={c} value={c} />
               ))}
-              {!CITIES.includes(city as (typeof CITIES)[number]) && (
-                <option value="__custom__">{city}</option>
-              )}
-            </select>
-          </div>
+            </datalist>
+          </form>
+
           <div>
             <label className="block text-[11px] font-semibold uppercase text-slate-400 mb-1">
               Symptom
@@ -233,7 +282,7 @@ function ClinicsContent() {
       {/* Tier 1: CarePass Verified Clinics */}
       <div className="mb-3 flex items-baseline justify-between">
         <h1 className="text-lg font-bold text-slate-900">
-          Tier 1: CarePass Verified Clinics ({matchedClinics.length})
+          Tier 1: CarePass Verified in {locationLabel} ({matchedClinics.length})
         </h1>
         <span className="text-xs text-slate-500">
           {symptomObj?.label} • {language}
@@ -242,7 +291,7 @@ function ClinicsContent() {
 
       {matchedClinics.length === 0 ? (
         <div className="mb-8 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-          <strong>No CarePass Verified partner clinics in {city} yet.</strong> Showing real nearby hospitals &amp; clinics via Live GPS / OpenStreetMap below, or use <strong>10-Min Video Triage</strong> above.
+          <strong>No CarePass Verified partner clinics in {locationLabel} yet.</strong> Showing real hospitals &amp; clinics within 8 km below via Live GPS / OpenStreetMap.
         </div>
       ) : (
         <div className="mb-8 space-y-4">
@@ -387,16 +436,16 @@ function ClinicsContent() {
       {/* Tier 2: Live GPS / OpenStreetMap Fallback */}
       <div className="mb-3 flex items-baseline justify-between">
         <h2 className="text-base font-bold text-slate-900">
-          Tier 2: Live Nearby Hospitals &amp; Pharmacies (OpenStreetMap)
+          Tier 2: Nearby Hospitals &amp; Pharmacies in {locationLabel}
         </h2>
         <span className="text-[11px] text-slate-500">
-          {coords ? `GPS (${coords.lat}, ${coords.lng})` : `Around ${city}`}
+          {coords ? `GPS (${coords.lat}, ${coords.lng})` : "Within 8 km (OpenStreetMap)"}
         </span>
       </div>
 
       {nearbyLoading ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 text-xs text-slate-500">
-          Scanning OpenStreetMap for real hospitals, clinics &amp; pharmacies within 8 km...
+          Fetching real hospitals, clinics &amp; pharmacies within 8 km of {locationLabel}...
         </div>
       ) : nearbyError ? (
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
@@ -404,7 +453,7 @@ function ClinicsContent() {
         </div>
       ) : nearby.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 text-xs text-slate-500">
-          No OpenStreetMap facilities returned within 8 km. Try clicking &ldquo;Use Live GPS&rdquo; or a major nearby city.
+          No OpenStreetMap facilities returned within 8 km. Try clicking &ldquo;Use Live GPS&rdquo; or searching a nearby major city.
         </div>
       ) : (
         <div className="space-y-2.5">
